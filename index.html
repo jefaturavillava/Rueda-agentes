@@ -450,7 +450,7 @@ async function loginApplication() {
             <i class="fa-solid fa-list-ol text-blue-600"></i>
             <div>
                 <h2 class="text-sm font-bold uppercase tracking-wider">Situación actual de la rueda</h2>
-                <p class="text-[11px] text-slate-500">Orden, siguiente agente y movimientos pendientes</p>
+                <p class="text-[11px] text-slate-500">Próximos agentes disponibles, en orden de turno</p>
             </div>
         </div>
         <i class="fa-solid fa-chevron-down text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true"></i>
@@ -1649,17 +1649,14 @@ function getCompletedTipsInCurrentRound(excludedRecordIds = new Set()) {
     const orderedHistory = history
         .map(normalizeHistoryRecord)
         .sort((a, b) => Number(a.id) - Number(b.id));
-    const maxTip = Math.max(...agents.map(agent => {
-        const match = String(agent.id ?? '').match(/\d+/);
-        return match ? Number(match[0]) : 0;
-    }), 0);
+    const roundEndTip = getLastActiveAgentInWheel()?.id;
     let lastRoundEndIndex = -1;
 
     orderedHistory.forEach((item, index) => {
         if (excludedRecordIds.has(String(item.id))) return;
         if (
             (item.status === 'Realizado' || item.status === 'Cedido') &&
-            Number(String(item.assigned_tip ?? '').match(/\d+/)?.[0]) === maxTip
+            item.assigned_tip === roundEndTip
         ) {
             lastRoundEndIndex = index;
         }
@@ -1671,14 +1668,21 @@ function getCompletedTipsInCurrentRound(excludedRecordIds = new Set()) {
         if (excludedRecordIds.has(String(item.id))) continue;
         if (item.status !== 'Realizado' && item.status !== 'Cedido') continue;
 
-        const tipNumber = Number(String(item.assigned_tip ?? '').match(/\d+/)?.[0]);
-        if (tipNumber === maxTip) {
+        if (item.assigned_tip === roundEndTip) {
             completedTips.clear();
         } else if (item.assigned_tip) {
             completedTips.add(item.assigned_tip);
         }
     }
     return completedTips;
+}
+
+function getLastActiveAgentInWheel(order = agents) {
+    return order
+        .slice()
+        .sort(compareAgentsByTip)
+        .reverse()
+        .find(agent => agent.active !== false) || null;
 }
 
 function getUnresolvedSkipPriorityTips() {
@@ -1763,10 +1767,7 @@ function buildBatchWheelResult(batchRecords, baseline) {
     const skippedTips = new Set(baseline.prior_skipped_tips || []);
     let cursorTip = baseline.active_tip;
     let skipMode = Boolean(baseline.skip_mode);
-    const maxTip = Math.max(...order.map(agent => {
-        const match = String(agent.id ?? '').match(/\d+/);
-        return match ? Number(match[0]) : 0;
-    }), 0);
+    const roundEndTip = getLastActiveAgentInWheel(order)?.id;
 
     for (const item of batchRecords.slice().sort((a, b) =>
         Number(a.wheel_state_before?.batch_seq || 0) - Number(b.wheel_state_before?.batch_seq || 0)
@@ -1781,7 +1782,7 @@ function buildBatchWheelResult(batchRecords, baseline) {
             skipMode = true;
         } else if (item.status === 'Realizado' || item.status === 'Cedido') {
             skippedTips.delete(item.assigned_tip);
-            if (Number(String(item.assigned_tip ?? '').match(/\d+/)?.[0]) === maxTip) {
+            if (item.assigned_tip === roundEndTip) {
                 completedTips.clear();
             } else {
                 completedTips.add(item.assigned_tip);
@@ -2425,13 +2426,55 @@ function renderServiceAgentSelector(displayedAgent, pendingBatchInfo) {
 }
 
 
+function getUpcomingWheelOrder(displayedAgent, pendingBatchInfo) {
+    const reservedTips = new Set((pendingBatchInfo?.records || []).map(item => item.assigned_tip));
+    const completedTips = getCompletedTipsInCurrentRound();
+    const order = agents.slice().sort(compareAgentsByTip);
+    const startTip = pendingBatchInfo?.baseline.active_tip || agents[activeAgentIndex]?.id;
+    let startIndex = order.findIndex(agent => agent.id === startTip);
+    if (startIndex < 0) startIndex = 0;
+    const rotatedOrder = order.slice(startIndex).concat(order.slice(0, startIndex));
+    const priorityTips = pendingBatchInfo
+        ? [
+            ...(pendingBatchInfo.baseline.prior_skipped_tips || []),
+            ...pendingBatchInfo.records
+                .filter(item => item.status === 'Salto Justificado')
+                .map(item => item.assigned_tip)
+        ]
+        : getUnresolvedSkipPriorityTips();
+    const priorityAgents = [...new Set(priorityTips)]
+        .map(tip => agents.find(agent => agent.id === tip))
+        .filter(Boolean);
+    const candidateOrder = [
+        ...agents.filter(agent => agent.active !== false && agent.turn_pending),
+        ...priorityAgents,
+        ...rotatedOrder
+    ];
+    const seenTips = new Set();
+    const availableOrder = candidateOrder.filter(agent => {
+        if (!agent || seenTips.has(agent.id)) return false;
+        seenTips.add(agent.id);
+        return agent.active !== false &&
+            !reservedTips.has(agent.id) &&
+            (!completedTips.has(agent.id) || agent.turn_pending);
+    });
+
+    if (displayedAgent) {
+        const displayedIndex = availableOrder.findIndex(agent => agent.id === displayedAgent.id);
+        if (displayedIndex > 0) {
+            availableOrder.unshift(availableOrder.splice(displayedIndex, 1)[0]);
+        }
+    }
+
+    return availableOrder;
+}
+
 function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
     const list = document.getElementById('wheel-status-list');
     const summary = document.getElementById('wheel-status-summary');
     if (!list || !summary) return;
 
     const pending = getPendingServices();
-    const pendingTips = new Set(pending.map(item => item.assigned_tip));
     const heldTurnNames = agents.filter(agent => agent.turn_pending).map(agent => agent.id);
     const temporaryAbsentNames = agents.filter(agent => agent.preserve_turn).map(agent => agent.id);
     let priorityTips = [];
@@ -2448,8 +2491,10 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
     }
 
     const uniquePriorityTips = new Set(priorityTips);
+    const completedTips = getCompletedTipsInCurrentRound();
     const availablePriorityNames = agents
-        .filter(agent => uniquePriorityTips.has(agent.id) && agent.active !== false)
+        .filter(agent => uniquePriorityTips.has(agent.id) && agent.active !== false &&
+            (!completedTips.has(agent.id) || agent.turn_pending))
         .map(agent => agent.id);
 
     if (pending.length) {
@@ -2477,30 +2522,29 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
     }
 
     list.innerHTML = '';
-    const completedTips = getCompletedTipsInCurrentRound();
-    const displayedOrder = agents.slice().sort(compareAgentsByTip);
+    const displayedOrder = getUpcomingWheelOrder(displayedAgent, pendingBatchInfo);
+    if (!displayedOrder.length) {
+        const emptyState = document.createElement('p');
+        emptyState.className = 'rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600';
+        emptyState.textContent = 'No hay agentes disponibles para nuevos llamamientos.';
+        list.appendChild(emptyState);
+        return;
+    }
+
     displayedOrder.forEach((agent, index) => {
         const isNext = agent.id === displayedAgent?.id;
-        const isPending = pendingTips.has(agent.id);
         const hasSkipPriority = uniquePriorityTips.has(agent.id) && agent.active !== false;
         const hasHeldTurn = Boolean(agent.turn_pending);
-        const hasCompletedTurn = completedTips.has(agent.id);
         const row = document.createElement('div');
         row.className = 'rounded-xl border p-3 flex items-center gap-3 ' +
             (isNext ? 'bg-amber-50 border-amber-300' :
                 hasHeldTurn ? 'bg-blue-50 border-blue-200' :
                 hasSkipPriority ? 'bg-blue-50 border-blue-200' :
-                isPending ? 'bg-orange-50 border-orange-200' :
-                hasCompletedTurn ? 'bg-slate-50 border-slate-200' :
-                agent.active === false ? 'bg-slate-100 border-slate-200 opacity-70' :
                 'bg-white border-slate-200');
 
         const badges = [];
         if (isNext) badges.push('<span class="rounded-full bg-amber-500 text-white px-2 py-1 text-[9px] font-bold">SIGUIENTE</span>');
         if (hasSkipPriority) badges.push('<span class="rounded-full bg-blue-100 text-blue-800 px-2 py-1 text-[9px] font-bold">SALTO JUSTIFICADO · PRIORIDAD</span>');
-        if (isPending) badges.push('<span class="rounded-full bg-orange-100 text-orange-800 px-2 py-1 text-[9px] font-bold">LLAMAMIENTO PENDIENTE</span>');
-        if (hasCompletedTurn) badges.push('<span class="rounded-full bg-slate-200 text-slate-700 px-2 py-1 text-[9px] font-bold">TURNO REALIZADO EN ESTA VUELTA</span>');
-        if (agent.active === false) badges.push('<span class="rounded-full bg-slate-200 text-slate-600 px-2 py-1 text-[9px] font-bold">INHABILITADO</span>');
         if (agent.preserve_turn) badges.push('<span class="rounded-full bg-violet-100 text-violet-800 px-2 py-1 text-[9px] font-bold">AUSENCIA TEMPORAL</span>');
         if (hasHeldTurn) badges.push('<span class="rounded-full bg-blue-100 text-blue-800 px-2 py-1 text-[9px] font-bold">TURNO PENDIENTE AL VOLVER</span>');
 
