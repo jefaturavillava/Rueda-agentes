@@ -2429,7 +2429,18 @@ function renderServiceAgentSelector(displayedAgent, pendingBatchInfo) {
 function getUpcomingWheelOrder(displayedAgent, pendingBatchInfo) {
     const reservedTips = new Set((pendingBatchInfo?.records || []).map(item => item.assigned_tip));
     const completedTips = getCompletedTipsInCurrentRound();
-    const order = agents.slice().sort(compareAgentsByTip);
+    const fixedCallOrder = [8, 14, 16, 18, 19, 22, 23, 27, 29, 30, 32, 33, 34, 35, 38, 40];
+    const tipNumber = agent => Number(String(agent.id ?? '').match(/\d+/)?.[0] ?? Number.MAX_SAFE_INTEGER);
+    const order = agents.slice().sort((left, right) => {
+        const leftNumber = tipNumber(left);
+        const rightNumber = tipNumber(right);
+        const leftIndex = fixedCallOrder.indexOf(leftNumber);
+        const rightIndex = fixedCallOrder.indexOf(rightNumber);
+        if (leftIndex !== -1 && rightIndex !== -1) return leftIndex - rightIndex;
+        if (leftIndex !== -1) return -1;
+        if (rightIndex !== -1) return 1;
+        return compareAgentsByTip(left, right);
+    });
     const startTip = pendingBatchInfo?.baseline.active_tip || agents[activeAgentIndex]?.id;
     let startIndex = order.findIndex(agent => agent.id === startTip);
     if (startIndex < 0) startIndex = 0;
@@ -2541,7 +2552,6 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
         const isNext = agent.id === displayedAgent?.id;
         const hasSkipPriority = uniquePriorityTips.has(agent.id) && agent.active !== false;
         const hasHeldTurn = Boolean(agent.turn_pending);
-        const hasCompletedTurn = completedTips.has(agent.id);
         const isReserved = reservedTips.has(agent.id);
         const isInactive = agent.active === false;
         const row = document.createElement('div');
@@ -2549,7 +2559,7 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
             (isNext ? 'bg-amber-50 border-amber-300' :
                 hasHeldTurn ? 'bg-blue-50 border-blue-200' :
                 hasSkipPriority ? 'bg-blue-50 border-blue-200' :
-                hasCompletedTurn || isInactive ? 'bg-slate-50 border-slate-200 text-slate-500' :
+                isInactive ? 'bg-slate-50 border-slate-200 text-slate-500' :
                 'bg-white border-slate-200');
 
         const badges = [];
@@ -2558,7 +2568,6 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
         if (agent.preserve_turn) badges.push('<span class="rounded-full bg-violet-100 text-violet-800 px-2 py-1 text-[9px] font-bold">AUSENCIA TEMPORAL</span>');
         if (hasHeldTurn) badges.push('<span class="rounded-full bg-blue-100 text-blue-800 px-2 py-1 text-[9px] font-bold">TURNO PENDIENTE AL VOLVER</span>');
         if (isReserved) badges.push('<span class="rounded-full bg-orange-100 text-orange-800 px-2 py-1 text-[9px] font-bold">LLAMAMIENTO PENDIENTE</span>');
-        if (hasCompletedTurn) badges.push('<span class="rounded-full bg-slate-200 text-slate-700 px-2 py-1 text-[9px] font-bold">TURNO REALIZADO EN ESTA VUELTA</span>');
         if (isInactive) badges.push('<span class="rounded-full bg-slate-200 text-slate-600 px-2 py-1 text-[9px] font-bold">INHABILITADO</span>');
 
         row.innerHTML =
