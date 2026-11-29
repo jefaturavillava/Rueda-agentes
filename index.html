@@ -1648,7 +1648,7 @@ function getNextAgentForNewService(batchInfo = getActivePendingBatchInfo()) {
 
     const priorityAgent = [...cycleState.skippedTips]
         .map(tip => agents.find(agent => agent.id === tip))
-        .find(eligible);
+        .find(agent => agent && agent.active !== false && !reservedTips.has(agent.id));
     if (priorityAgent) return priorityAgent;
 
     const order = agents.slice().sort(compareAgentsByTip);
@@ -4465,13 +4465,13 @@ const sortedHistory =
         .map(normalizeHistoryRecord)
         .slice()
         .sort((a, b) => {
-            const byDate = String(a.service_date || a.date || '')
-                .localeCompare(String(b.service_date || b.date || ''));
+            const byDate = String(b.service_date || b.date || '')
+                .localeCompare(String(a.service_date || a.date || ''));
             if (byDate !== 0) return byDate;
 
-            const byTime = String(a.service_time || '')
-                .localeCompare(String(b.service_time || ''));
-            return byTime || Number(a.id) - Number(b.id);
+            const byTime = String(b.service_time || '')
+                .localeCompare(String(a.service_time || ''));
+            return byTime || Number(b.id) - Number(a.id);
         });
 
 
