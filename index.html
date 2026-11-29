@@ -1685,6 +1685,7 @@ function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
     const skippedTips = new Set();
     const nextCycleCarryTips = new Set();
     const carriedTips = new Set();
+    let cycleJustClosed = false;
     const orderedHistory = history
         .map(normalizeHistoryRecord)
         .sort((a, b) => Number(a.id) - Number(b.id));
@@ -1694,19 +1695,25 @@ function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
         if (excludedRecordIds.has(String(item.id))) continue;
         if (!activeTips.has(item.assigned_tip)) continue;
 
-        if (item.status === 'Salto Justificado') {
-            skippedTips.add(item.assigned_tip);
+        if (item.status === 'Realizado' || item.status === 'Cedido') {
+            if (String(item.id) === nextWheelCycleCarryRecordId) {
+                skippedTips.delete(item.assigned_tip);
+                nextCycleCarryTips.add(item.assigned_tip);
+                continue;
+            }
+        } else if (item.status !== 'Pendiente' && item.status !== 'Salto Justificado') {
             continue;
         }
 
-        if (item.status !== 'Realizado' && item.status !== 'Cedido') continue;
-        skippedTips.delete(item.assigned_tip);
-        if (String(item.id) === nextWheelCycleCarryRecordId) {
-            nextCycleCarryTips.add(item.assigned_tip);
-            continue;
-        }
-        carriedTips.delete(item.assigned_tip);
         calledTips.add(item.assigned_tip);
+        cycleJustClosed = false;
+
+        if (item.status === 'Salto Justificado') {
+            skippedTips.add(item.assigned_tip);
+        } else if (item.status === 'Realizado' || item.status === 'Cedido') {
+            skippedTips.delete(item.assigned_tip);
+            carriedTips.delete(item.assigned_tip);
+        }
 
         if (activeTips.size && [...activeTips].every(tip => calledTips.has(tip))) {
             calledTips.clear();
@@ -1716,14 +1723,17 @@ function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
                 carriedTips.add(tip);
             }
             nextCycleCarryTips.clear();
-            skippedTips.clear();
+            cycleJustClosed = true;
         }
     }
 
-    const cursorTip = orderedAgents[activeAgentIndex]?.id || orderedAgents[0]?.id || null;
+    const firstActiveTip = orderedAgents.find(agent => agent.active !== false)?.id || null;
+    const cursorTip = cycleJustClosed
+        ? firstActiveTip
+        : (orderedAgents[activeAgentIndex]?.id || firstActiveTip);
     const nextTip = findNextUncalledTip(orderedAgents, calledTips, cursorTip);
 
-    return { activeTips, calledTips, skippedTips, nextCycleCarryTips, carriedTips, nextTip };
+    return { activeTips, calledTips, skippedTips, nextCycleCarryTips, carriedTips, cycleJustClosed, nextTip };
 }
 
 function getCompletedTipsInCurrentRound(excludedRecordIds = new Set()) {
@@ -1860,24 +1870,22 @@ function buildBatchWheelResult(batchRecords, baseline) {
         Number(a.wheel_state_before?.batch_seq || 0) - Number(b.wheel_state_before?.batch_seq || 0)
     )) {
         if (!activeTips.has(item.assigned_tip)) continue;
+        if (!['Pendiente', 'Salto Justificado', 'Realizado', 'Cedido'].includes(item.status)) continue;
 
+        calledTips.add(item.assigned_tip);
         if (item.status === 'Salto Justificado') {
             skippedTips.add(item.assigned_tip);
             skipMode = true;
-            continue;
+        } else if (item.status === 'Realizado' || item.status === 'Cedido') {
+            skippedTips.delete(item.assigned_tip);
+            cursorTip = getNextWheelTipAfter(item.assigned_tip, order) || cursorTip;
+            skipMode = false;
         }
-
-        if (item.status !== 'Realizado' && item.status !== 'Cedido') continue;
-        skippedTips.delete(item.assigned_tip);
-        calledTips.add(item.assigned_tip);
-        cursorTip = getNextWheelTipAfter(item.assigned_tip, order) || cursorTip;
-        skipMode = false;
 
         if (activeTips.size && [...activeTips].every(tip => calledTips.has(tip))) {
             calledTips.clear();
             for (const tip of nextCycleCarryTips) calledTips.add(tip);
             nextCycleCarryTips.clear();
-            skippedTips.clear();
             cursorTip = order.find(agent => agent.active !== false)?.id || null;
         }
     }
@@ -2557,8 +2565,7 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
     const nextWheelDoneTips = new Set([...cycleState.nextCycleCarryTips, ...cycleState.carriedTips]);
     const reservedTips = new Set((pendingBatchInfo?.records || []).map(item => item.assigned_tip));
     const availablePriorityNames = agents
-        .filter(agent => uniquePriorityTips.has(agent.id) && agent.active !== false &&
-            (!completedTips.has(agent.id) || agent.turn_pending))
+        .filter(agent => uniquePriorityTips.has(agent.id) && agent.active !== false)
         .map(agent => agent.id);
 
     if (pending.length) {
