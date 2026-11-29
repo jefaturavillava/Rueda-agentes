@@ -2546,21 +2546,9 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
     const pending = getPendingServices();
     const heldTurnNames = agents.filter(agent => agent.turn_pending).map(agent => agent.id);
     const temporaryAbsentNames = agents.filter(agent => agent.preserve_turn).map(agent => agent.id);
-    let priorityTips = [];
-
-    if (pendingBatchInfo) {
-        priorityTips = [
-            ...(pendingBatchInfo.baseline.prior_skipped_tips || []),
-            ...pendingBatchInfo.records
-                .filter(item => item.status === 'Salto Justificado')
-                .map(item => item.assigned_tip)
-        ];
-    } else {
-        priorityTips = getUnresolvedSkipPriorityTips();
-    }
-
-    const uniquePriorityTips = new Set(priorityTips);
     const cycleState = getWheelCycleState();
+    const priorityTips = [...cycleState.skippedTips];
+    const uniquePriorityTips = new Set(priorityTips);
     const completedTips = cycleState.calledTips;
     const nextWheelDoneTips = new Set([...cycleState.nextCycleCarryTips, ...cycleState.carriedTips]);
     const reservedTips = new Set((pendingBatchInfo?.records || []).map(item => item.assigned_tip));
