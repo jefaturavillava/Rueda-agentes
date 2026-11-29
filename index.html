@@ -4455,16 +4455,24 @@ async function exportToPDF() {
 
 
 /* -------------------------------------------------------
-   ORDENAR HISTORIAL
-   Último movimiento primero.
+   ORDENAR HISTORIAL DEL PDF
+   Fecha del servicio, de más antigua a más reciente.
    El orden real se conserva en history.
 ------------------------------------------------------- */
 
 const sortedHistory =
     history
+        .map(normalizeHistoryRecord)
         .slice()
-        .reverse()
-        .map(normalizeHistoryRecord);
+        .sort((a, b) => {
+            const byDate = String(a.service_date || a.date || '')
+                .localeCompare(String(b.service_date || b.date || ''));
+            if (byDate !== 0) return byDate;
+
+            const byTime = String(a.service_time || '')
+                .localeCompare(String(b.service_time || ''));
+            return byTime || Number(a.id) - Number(b.id);
+        });
 
 
 /* -------------------------------------------------------
