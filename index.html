@@ -1663,6 +1663,7 @@ const initialWheelCycleStartId = 1793377083564;
 /* A-35 ya había completado su turno en el ciclo actual, aunque ese llamamiento no aparece en history.
    El resto de los turnos del ciclo inicial se reconstruyen desde el primer registro de noviembre. */
 const initialWheelCycleCompletedTips = ['A-35'];
+const nextWheelCycleCarryRecordId = '1793878571493';
 
 function findNextUncalledTip(order, calledTips, startTip) {
     if (!order.length) return null;
@@ -1682,6 +1683,7 @@ function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
         .map(agent => agent.id));
     const calledTips = new Set(initialWheelCycleCompletedTips.filter(tip => activeTips.has(tip)));
     const skippedTips = new Set();
+    const nextCycleCarryTips = new Set();
     const orderedHistory = history
         .map(normalizeHistoryRecord)
         .sort((a, b) => Number(a.id) - Number(b.id));
@@ -1698,10 +1700,16 @@ function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
 
         if (item.status !== 'Realizado' && item.status !== 'Cedido') continue;
         skippedTips.delete(item.assigned_tip);
+        if (String(item.id) === nextWheelCycleCarryRecordId) {
+            nextCycleCarryTips.add(item.assigned_tip);
+            continue;
+        }
         calledTips.add(item.assigned_tip);
 
         if (activeTips.size && [...activeTips].every(tip => calledTips.has(tip))) {
             calledTips.clear();
+            for (const tip of nextCycleCarryTips) calledTips.add(tip);
+            nextCycleCarryTips.clear();
             skippedTips.clear();
         }
     }
@@ -1709,7 +1717,7 @@ function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
     const cursorTip = orderedAgents[activeAgentIndex]?.id || orderedAgents[0]?.id || null;
     const nextTip = findNextUncalledTip(orderedAgents, calledTips, cursorTip);
 
-    return { activeTips, calledTips, skippedTips, nextTip };
+    return { activeTips, calledTips, skippedTips, nextCycleCarryTips, nextTip };
 }
 
 function getCompletedTipsInCurrentRound(excludedRecordIds = new Set()) {
@@ -1833,8 +1841,11 @@ async function preparePendingBatchForNewCall() {
 
 function buildBatchWheelResult(batchRecords, baseline) {
     const order = agents.slice().sort(compareAgentsByTip);
-    const calledTips = new Set(baseline.cycle_called_tips || []);
-    const skippedTips = new Set(baseline.prior_skipped_tips || []);
+    const batchIds = new Set(batchRecords.map(item => String(item.id)));
+    const cycleState = getWheelCycleState(order, batchIds);
+    const calledTips = new Set(cycleState.calledTips);
+    const skippedTips = new Set(cycleState.skippedTips);
+    const nextCycleCarryTips = new Set(cycleState.nextCycleCarryTips);
     let cursorTip = baseline.wheel_cursor_tip || baseline.active_tip || agents[activeAgentIndex]?.id;
     let skipMode = Boolean(baseline.skip_mode);
     const activeTips = new Set(order.filter(agent => agent.active !== false).map(agent => agent.id));
@@ -1858,6 +1869,8 @@ function buildBatchWheelResult(batchRecords, baseline) {
 
         if (activeTips.size && [...activeTips].every(tip => calledTips.has(tip))) {
             calledTips.clear();
+            for (const tip of nextCycleCarryTips) calledTips.add(tip);
+            nextCycleCarryTips.clear();
             skippedTips.clear();
             cursorTip = order.find(agent => agent.active !== false)?.id || null;
         }
