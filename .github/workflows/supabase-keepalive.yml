@@ -2,8 +2,8 @@ name: Keep Supabase active
 
 on:
   schedule:
-    # The intervals are never more than four days; month boundaries may run sooner.
-    - cron: "15 7 1,5,9,13,17,21,25,29 * *"
+    # GitHub cron runs every third calendar day (at 07:00 UTC).
+    - cron: "0 7 */3 * *"
   workflow_dispatch:
 
 permissions:
@@ -15,9 +15,13 @@ jobs:
     steps:
       - name: Send a read-only keep-alive query
         env:
-          SUPABASE_URL: https://vetmnjtnaireheplmgls.supabase.co
-          SUPABASE_PUBLISHABLE_KEY: sb_publishable_QCEpa9_TeNFdcalUEo1RUA_Frky8DRE
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
         run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "Configure the SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY repository secrets."
+            exit 1
+          fi
           status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             --connect-timeout 10 --max-time 30 --retry 2 --retry-all-errors \
             --request POST "${SUPABASE_URL}/rest/v1/rpc/keep_alive" \
