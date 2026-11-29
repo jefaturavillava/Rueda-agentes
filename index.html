@@ -1634,7 +1634,8 @@ function getActivePendingBatchInfo() {
 
 function getNextAgentForNewService(batchInfo = getActivePendingBatchInfo()) {
     const reservedTips = new Set((batchInfo?.records || []).map(item => item.assigned_tip));
-    const completedTips = getCompletedTipsInCurrentRound();
+    const cycleState = getWheelCycleState();
+    const completedTips = cycleState.calledTips;
     const eligible = agent => agent &&
         agent.active !== false &&
         !reservedTips.has(agent.id) &&
@@ -1645,60 +1646,17 @@ function getNextAgentForNewService(batchInfo = getActivePendingBatchInfo()) {
     );
     if (pendingTurnAgent) return pendingTurnAgent;
 
-    const priorityTips = batchInfo
-        ? [
-            ...(batchInfo.baseline.prior_skipped_tips || []),
-            ...batchInfo.records.filter(item => item.status === 'Salto Justificado').map(item => item.assigned_tip)
-        ]
-        : getUnresolvedSkipPriorityTips();
-    const priorityAgent = [...new Set(priorityTips)]
+    const priorityAgent = [...cycleState.skippedTips]
         .map(tip => agents.find(agent => agent.id === tip))
         .find(eligible);
     if (priorityAgent) return priorityAgent;
 
     const order = agents.slice().sort(compareAgentsByTip);
-    let startTip = batchInfo?.baseline.wheel_cursor_tip || getWheelCursorTip() || batchInfo?.baseline.active_tip || agents[activeAgentIndex]?.id;
+    const startTip = cycleState.nextTip || agents[activeAgentIndex]?.id;
     let start = order.findIndex(agent => agent.id === startTip);
     if (start < 0) start = 0;
     const rotated = order.slice(start).concat(order.slice(0, start));
     return rotated.find(eligible) || null;
-}
-
-function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
-    const orderedAgents = order.slice().sort(compareAgentsByTip);
-    const activeTips = new Set(orderedAgents
-        .filter(agent => agent.active !== false)
-        .map(agent => agent.id));
-    const calledTips = new Set();
-    const skippedTips = new Set();
-    const orderedHistory = history
-        .map(normalizeHistoryRecord)
-        .sort((a, b) => Number(a.id) - Number(b.id));
-
-    for (const item of orderedHistory) {
-        if (excludedRecordIds.has(String(item.id))) continue;
-        if (!activeTips.has(item.assigned_tip)) continue;
-
-        if (item.status === 'Salto Justificado') {
-            skippedTips.add(item.assigned_tip);
-            continue;
-        }
-
-        if (item.status !== 'Realizado' && item.status !== 'Cedido') continue;
-        skippedTips.delete(item.assigned_tip);
-        calledTips.add(item.assigned_tip);
-
-        if (activeTips.size && [...activeTips].every(tip => calledTips.has(tip))) {
-            calledTips.clear();
-            skippedTips.clear();
-        }
-    }
-
-    const nextTip = orderedAgents.find(agent =>
-        agent.active !== false && !calledTips.has(agent.id)
-    )?.id || orderedAgents.find(agent => agent.active !== false)?.id || null;
-
-    return { activeTips, calledTips, skippedTips, nextTip };
 }
 
 function getCompletedTipsInCurrentRound(excludedRecordIds = new Set()) {
@@ -2464,22 +2422,14 @@ function renderServiceAgentSelector(displayedAgent, pendingBatchInfo) {
 function getUpcomingWheelOrder(displayedAgent, pendingBatchInfo) {
     const order = agents.slice().sort(compareAgentsByTip);
     const cycleState = getWheelCycleState(order);
-    const startTip = pendingBatchInfo?.baseline.wheel_cursor_tip || cycleState.nextTip || agents[activeAgentIndex]?.id;
+    const startTip = cycleState.nextTip || agents[activeAgentIndex]?.id;
     let startIndex = order.findIndex(agent => agent.id === startTip);
     if (startIndex < 0) startIndex = 0;
     const rotatedOrder = order.slice(startIndex).concat(order.slice(0, startIndex));
-    const priorityTips = pendingBatchInfo
-        ? [
-            ...(pendingBatchInfo.baseline.prior_skipped_tips || []),
-            ...pendingBatchInfo.records
-                .filter(item => item.status === 'Salto Justificado')
-                .map(item => item.assigned_tip)
-        ]
-        : getUnresolvedSkipPriorityTips();
-    const priorityAgents = [...new Set(priorityTips)]
+    const priorityAgents = [...cycleState.skippedTips]
         .map(tip => agents.find(agent => agent.id === tip))
         .filter(agent => agent && agent.active !== false);
-    const nextCycleOrder = rotatedOrder.filter(agent =>
+    const nextCycleOrder = order.filter(agent =>
         agent.active !== false && cycleState.calledTips.has(agent.id)
     );
     const candidateOrder = [
