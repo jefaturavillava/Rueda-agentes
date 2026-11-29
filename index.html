@@ -1659,6 +1659,59 @@ function getNextAgentForNewService(batchInfo = getActivePendingBatchInfo()) {
     return rotated.find(eligible) || null;
 }
 
+const initialWheelCycleStartId = 1793377083564;
+/* A-35 ya había completado su turno en el ciclo actual, aunque ese llamamiento no aparece en history.
+   El resto de los turnos del ciclo inicial se reconstruyen desde el primer registro de noviembre. */
+const initialWheelCycleCompletedTips = ['A-35'];
+
+function findNextUncalledTip(order, calledTips, startTip) {
+    if (!order.length) return null;
+    const startIndex = order.findIndex(agent => agent.id === startTip);
+    const baseIndex = startIndex < 0 ? 0 : startIndex;
+    for (let step = 0; step < order.length; step++) {
+        const agent = order[(baseIndex + step) % order.length];
+        if (agent?.active !== false && !calledTips.has(agent.id)) return agent.id;
+    }
+    return order.find(agent => agent.active !== false)?.id || null;
+}
+
+function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
+    const orderedAgents = order.slice().sort(compareAgentsByTip);
+    const activeTips = new Set(orderedAgents
+        .filter(agent => agent.active !== false)
+        .map(agent => agent.id));
+    const calledTips = new Set(initialWheelCycleCompletedTips.filter(tip => activeTips.has(tip)));
+    const skippedTips = new Set();
+    const orderedHistory = history
+        .map(normalizeHistoryRecord)
+        .sort((a, b) => Number(a.id) - Number(b.id));
+
+    for (const item of orderedHistory) {
+        if (Number(item.id) < initialWheelCycleStartId) continue;
+        if (excludedRecordIds.has(String(item.id))) continue;
+        if (!activeTips.has(item.assigned_tip)) continue;
+
+        if (item.status === 'Salto Justificado') {
+            skippedTips.add(item.assigned_tip);
+            continue;
+        }
+
+        if (item.status !== 'Realizado' && item.status !== 'Cedido') continue;
+        skippedTips.delete(item.assigned_tip);
+        calledTips.add(item.assigned_tip);
+
+        if (activeTips.size && [...activeTips].every(tip => calledTips.has(tip))) {
+            calledTips.clear();
+            skippedTips.clear();
+        }
+    }
+
+    const cursorTip = orderedAgents[activeAgentIndex]?.id || orderedAgents[0]?.id || null;
+    const nextTip = findNextUncalledTip(orderedAgents, calledTips, cursorTip);
+
+    return { activeTips, calledTips, skippedTips, nextTip };
+}
+
 function getCompletedTipsInCurrentRound(excludedRecordIds = new Set()) {
     return getWheelCycleState(agents, excludedRecordIds).calledTips;
 }
@@ -1780,9 +1833,9 @@ async function preparePendingBatchForNewCall() {
 
 function buildBatchWheelResult(batchRecords, baseline) {
     const order = agents.slice().sort(compareAgentsByTip);
-    const batchIds = new Set(batchRecords.map(item => String(item.id)));
     const calledTips = new Set(baseline.cycle_called_tips || []);
     const skippedTips = new Set(baseline.prior_skipped_tips || []);
+    let cursorTip = baseline.wheel_cursor_tip || baseline.active_tip || agents[activeAgentIndex]?.id;
     let skipMode = Boolean(baseline.skip_mode);
     const activeTips = new Set(order.filter(agent => agent.active !== false).map(agent => agent.id));
 
@@ -1800,11 +1853,13 @@ function buildBatchWheelResult(batchRecords, baseline) {
         if (item.status !== 'Realizado' && item.status !== 'Cedido') continue;
         skippedTips.delete(item.assigned_tip);
         calledTips.add(item.assigned_tip);
+        cursorTip = getNextWheelTipAfter(item.assigned_tip, order) || cursorTip;
         skipMode = false;
 
         if (activeTips.size && [...activeTips].every(tip => calledTips.has(tip))) {
             calledTips.clear();
             skippedTips.clear();
+            cursorTip = order.find(agent => agent.active !== false)?.id || null;
         }
     }
 
@@ -1815,7 +1870,7 @@ function buildBatchWheelResult(batchRecords, baseline) {
         activeTips.has(tip)
     ) || null;
     const nextTip = pendingTurnTip || priorityTip ||
-        order.find(agent => agent.active !== false && !calledTips.has(agent.id))?.id ||
+        findNextUncalledTip(order, calledTips, cursorTip) ||
         order.find(agent => agent.active !== false)?.id || null;
 
     const activeIndex = order.findIndex(agent => agent.id === nextTip);
