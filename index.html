@@ -1684,6 +1684,7 @@ function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
     const calledTips = new Set(initialWheelCycleCompletedTips.filter(tip => activeTips.has(tip)));
     const skippedTips = new Set();
     const nextCycleCarryTips = new Set();
+    const carriedTips = new Set();
     const orderedHistory = history
         .map(normalizeHistoryRecord)
         .sort((a, b) => Number(a.id) - Number(b.id));
@@ -1704,11 +1705,16 @@ function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
             nextCycleCarryTips.add(item.assigned_tip);
             continue;
         }
+        carriedTips.delete(item.assigned_tip);
         calledTips.add(item.assigned_tip);
 
         if (activeTips.size && [...activeTips].every(tip => calledTips.has(tip))) {
             calledTips.clear();
-            for (const tip of nextCycleCarryTips) calledTips.add(tip);
+            carriedTips.clear();
+            for (const tip of nextCycleCarryTips) {
+                calledTips.add(tip);
+                carriedTips.add(tip);
+            }
             nextCycleCarryTips.clear();
             skippedTips.clear();
         }
@@ -1717,7 +1723,7 @@ function getWheelCycleState(order = agents, excludedRecordIds = new Set()) {
     const cursorTip = orderedAgents[activeAgentIndex]?.id || orderedAgents[0]?.id || null;
     const nextTip = findNextUncalledTip(orderedAgents, calledTips, cursorTip);
 
-    return { activeTips, calledTips, skippedTips, nextCycleCarryTips, nextTip };
+    return { activeTips, calledTips, skippedTips, nextCycleCarryTips, carriedTips, nextTip };
 }
 
 function getCompletedTipsInCurrentRound(excludedRecordIds = new Set()) {
@@ -2546,7 +2552,9 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
     }
 
     const uniquePriorityTips = new Set(priorityTips);
-    const completedTips = getCompletedTipsInCurrentRound();
+    const cycleState = getWheelCycleState();
+    const completedTips = cycleState.calledTips;
+    const nextWheelDoneTips = new Set([...cycleState.nextCycleCarryTips, ...cycleState.carriedTips]);
     const reservedTips = new Set((pendingBatchInfo?.records || []).map(item => item.assigned_tip));
     const availablePriorityNames = agents
         .filter(agent => uniquePriorityTips.has(agent.id) && agent.active !== false &&
@@ -2576,6 +2584,9 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
         summary.innerHTML += ' Turno pendiente al volver: ' +
             heldTurnNames.map(escapeHtml).join(', ') + '.';
     }
+    if (nextWheelDoneTips.size) {
+        summary.innerHTML += ' A-16 ya realizó un servicio que se contará para la rueda siguiente.';
+    }
 
     list.innerHTML = '';
     const displayedOrder = getUpcomingWheelOrder(displayedAgent, pendingBatchInfo);
@@ -2592,12 +2603,14 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
         const hasSkipPriority = uniquePriorityTips.has(agent.id) && agent.active !== false;
         const hasHeldTurn = Boolean(agent.turn_pending);
         const isReserved = reservedTips.has(agent.id);
+        const isNextWheelDone = nextWheelDoneTips.has(agent.id);
         const isInactive = agent.active === false;
         const row = document.createElement('div');
         row.className = 'rounded-xl border p-3 flex items-center gap-3 ' +
             (isNext ? 'bg-amber-50 border-amber-300' :
                 hasHeldTurn ? 'bg-blue-50 border-blue-200' :
                 hasSkipPriority ? 'bg-blue-50 border-blue-200' :
+                isNextWheelDone ? 'bg-violet-50 border-violet-200' :
                 isInactive ? 'bg-slate-50 border-slate-200 text-slate-500' :
                 'bg-white border-slate-200');
 
@@ -2607,6 +2620,7 @@ function renderWheelStatusPanel(displayedAgent, pendingBatchInfo) {
         if (agent.preserve_turn) badges.push('<span class="rounded-full bg-violet-100 text-violet-800 px-2 py-1 text-[9px] font-bold">AUSENCIA TEMPORAL</span>');
         if (hasHeldTurn) badges.push('<span class="rounded-full bg-blue-100 text-blue-800 px-2 py-1 text-[9px] font-bold">TURNO PENDIENTE AL VOLVER</span>');
         if (isReserved) badges.push('<span class="rounded-full bg-orange-100 text-orange-800 px-2 py-1 text-[9px] font-bold">LLAMAMIENTO PENDIENTE</span>');
+        if (isNextWheelDone) badges.push('<span class="rounded-full bg-violet-100 text-violet-800 px-2 py-1 text-[9px] font-bold">REALIZADO · RUEDA SIGUIENTE</span>');
         if (isInactive) badges.push('<span class="rounded-full bg-slate-200 text-slate-600 px-2 py-1 text-[9px] font-bold">INHABILITADO</span>');
 
         row.innerHTML =
